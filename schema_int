@@ -1,0 +1,11 @@
+{
+  "dev": {
+    "SSLConfiguration": {
+      "clientCertificate": {
+        "path": "C:/certs/client.p12",
+        "format": "P12"
+      },
+      "hasCertificatePassphrase": true
+    }
+  }
+}
