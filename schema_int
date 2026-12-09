@@ -1,11 +1,7 @@
-{
-  "dev": {
-    "SSLConfiguration": {
-      "clientCertificate": {
-        "path": "C:/certs/client.p12",
-        "format": "P12"
-      },
-      "hasCertificatePassphrase": true
-    }
-  }
-}
+$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    ".\client.p12",
+    (Read-Host "P12 password" -AsSecureString),
+    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet
+)
+
+Invoke-RestMethod -Uri "https://130.175.214.31:443/subjects" -Certificate $cert
