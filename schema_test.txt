@@ -1,110 +1,79 @@
 
-param(
-    [string]$RegistryUrl = "https://YOUR-SCHEMA-REGISTRY:8081",
-    [string]$P12File = ".\client-auth.p12",
-    [string]$CaFile = ".\ca-bundle.crt",
-    [string]$Subject = "customer-value"
+$RegistryUrl = "https://YOUR-SCHEMA-REGISTRY:8081"
+$P12File = ".\ks.p12"
+$CaFile = ".\ca.crt"
+$Subject = "customer-value"
+
+# Enter P12 password
+$Password = Read-Host "Enter client P12 password" -AsSecureString
+
+# Load client certificate and private key
+$ClientCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    (Resolve-Path $P12File).Path,
+    $Password,
+    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
 )
 
-$ErrorActionPreference = "Stop"
+# Load CA certificate
+$CaCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    (Resolve-Path $CaFile).Path
+)
 
-# Validate certificate files
-foreach ($file in @($P12File, $CaFile)) {
-    if (!(Test-Path $file)) {
-        throw "File not found: $file"
+# Configure TLS
+$Handler = [System.Net.Http.HttpClientHandler]::new()
+$Handler.ClientCertificates.Add($ClientCert)
+
+$Handler.ServerCertificateCustomValidationCallback = {
+    param($request, $certificate, $chain, $errors)
+
+    $customChain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+    $customChain.ChainPolicy.TrustMode =
+        [System.Security.Cryptography.X509Certificates.X509ChainTrustMode]::CustomRootTrust
+    $customChain.ChainPolicy.CustomTrustStore.Add($CaCert)
+
+    $serverCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate)
+
+    $valid = $customChain.Build($serverCert)
+
+    $customChain.Dispose()
+    $serverCert.Dispose()
+
+    return $valid
+}
+
+$HttpClient = [System.Net.Http.HttpClient]::new($Handler)
+
+$Endpoints = @(
+    "/",
+    "/subjects",
+    "/schemas/types",
+    "/config",
+    "/mode",
+    "/config/$Subject",
+    "/subjects/$Subject/versions",
+    "/subjects/$Subject/versions/latest"
+)
+
+foreach ($Endpoint in $Endpoints) {
+    $Url = $RegistryUrl.TrimEnd("/") + $Endpoint
+
+    Write-Host "`n========================================"
+    Write-Host "GET $Endpoint"
+    Write-Host "========================================"
+
+    try {
+        $Response = $HttpClient.GetAsync($Url).GetAwaiter().GetResult()
+        $Body = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+
+        Write-Host "HTTP Status:" ([int]$Response.StatusCode)
+        Write-Host $Body
+    }
+    catch {
+        Write-Host "ERROR:" $_.Exception.GetBaseException().Message
     }
 }
 
-$P12File = (Resolve-Path $P12File).Path
-$CaFile = (Resolve-Path $CaFile).Path
-$RegistryUrl = $RegistryUrl.TrimEnd("/")
-
-$securePassword = Read-Host "Enter P12 password" -AsSecureString
-$ptr = [IntPtr]::Zero
-
-$results = @()
-
-try {
-    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR(
-        $securePassword
-    )
-
-    $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
-
-    # All API tests
-    $encodedSubject = [Uri]::EscapeDataString($Subject)
-
-    $tests = @(
-        @{ Name = "Registry Version"; Path = "/" },
-        @{ Name = "All Subjects"; Path = "/subjects" },
-        @{ Name = "Schema Types"; Path = "/schemas/types" },
-        @{ Name = "Global Configuration"; Path = "/config" },
-        @{ Name = "Subject Configuration"; Path = "/config/$encodedSubject" },
-        @{ Name = "Registry Mode"; Path = "/mode" },
-        @{ Name = "Subject Versions"; Path = "/subjects/$encodedSubject/versions" },
-        @{ Name = "Latest Subject Schema"; Path = "/subjects/$encodedSubject/versions/latest" }
-    )
-
-    Write-Host "`nSchema Registry Diagnostic" -ForegroundColor Cyan
-    Write-Host "Registry: $RegistryUrl"
-    Write-Host "Subject: $Subject"
-    Write-Host "=========================================="
-
-    foreach ($test in $tests) {
-
-        Write-Host "`n[$($test.Name)]" -ForegroundColor Yellow
-
-        $url = "$RegistryUrl$($test.Path)"
-
-        $curlArgs = @(
-            "-sS",
-            "-i",
-            "--cert-type", "P12",
-            "--cert", "${P12File}:$password",
-            "--cacert", $CaFile,
-            "-w", "`nHTTP_STATUS:%{http_code}",
-            $url
-        )
-
-        $response = & curl.exe @curlArgs 2>&1
-        $exitCode = $LASTEXITCODE
-
-        $responseText = $response -join "`n"
-        $status = "CURL ERROR"
-
-        if ($responseText -match 'HTTP_STATUS:(\d{3})') {
-            $status = $Matches[1]
-        }
-
-        $results += [PSCustomObject]@{
-            Test = $test.Name
-            HTTP = $status
-            CurlExit = $exitCode
-        }
-
-        Write-Host $responseText
-
-        if ($exitCode -ne 0) {
-            Write-Host "Curl exit code: $exitCode" -ForegroundColor Red
-        }
-    }
-
-    # Final summary
-    Write-Host "`n=========================================="
-    Write-Host "FINAL SUMMARY" -ForegroundColor Cyan
-    Write-Host "=========================================="
-
-    $results | Format-Table -AutoSize
-
-    $results | Export-Csv ".\schema-registry-results.csv" -NoTypeInformation
-
-    Write-Host "Results saved to schema-registry-results.csv"
-
-}
-finally {
-    if ($ptr -ne [IntPtr]::Zero) {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
-    }
-
-    $password = $null
-}
+$HttpClient.Dispose()
+$Handler.Dispose()
+$ClientCert.Dispose()
+$CaCert.Dispose()
