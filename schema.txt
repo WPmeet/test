@@ -1,0 +1,68 @@
+
+param(
+    [string]$RegistryUrl = "https://YOUR-SCHEMA-REGISTRY:8081",
+    [string]$Subject = "customer-value",
+    [string]$SchemaFile = ".\schema.avsc",
+    [string]$P12File = ".\client-auth.p12",
+    [string]$CaFile = ".\ca-bundle.crt"
+)
+
+$ErrorActionPreference = "Stop"
+
+# Validate files
+foreach ($file in @($SchemaFile, $P12File, $CaFile)) {
+    if (!(Test-Path $file)) {
+        throw "File not found: $file"
+    }
+}
+
+# Ask for P12 password securely
+$securePassword = Read-Host "Enter P12 password" -AsSecureString
+$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+
+try {
+    $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+
+    # Read Avro schema
+    $schema = Get-Content $SchemaFile -Raw
+
+    # Build Schema Registry request
+    $body = @{
+        schema = $schema
+    } | ConvertTo-Json -Depth 20 -Compress
+
+    # Write JSON body without BOM
+    $tempFile = Join-Path $env:TEMP "schema-register.json"
+    [System.IO.File]::WriteAllText(
+        $tempFile,
+        $body,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+
+    # Prepare curl request
+    $curlArgs = @(
+        "-v",
+        "--cert-type", "P12",
+        "--cert", "${P12File}:$password",
+        "--cacert", $CaFile,
+        "-X", "POST",
+        "$RegistryUrl/subjects/$Subject/versions",
+        "-H", "Content-Type: application/vnd.schemaregistry.v1+json",
+        "--data-binary", "@$tempFile"
+    )
+
+    Write-Host "`nRegistering schema..." -ForegroundColor Cyan
+
+    & curl.exe @curlArgs
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "curl failed with exit code $LASTEXITCODE"
+    }
+}
+finally {
+    if ($ptr -ne [IntPtr]::Zero) {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+    }
+
+    Remove-Item $tempFile -ErrorAction SilentlyContinue
+}
