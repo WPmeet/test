@@ -1,100 +1,36 @@
 
 # ==========================================
 # Schema Registry mTLS Diagnostic
+# Native PowerShell Invoke-RestMethod
 # ==========================================
 
 $RegistryUrl = "https://cto-eep-nonprod-hk-azr4101-schema0.hk.hsbc:8081"
 $P12File     = ".\ks.p12"
-$CaFile      = ".\ca-bundle.crt"
 $Subject     = "customer-value"
 
-# Check files
-foreach ($file in @($P12File, $CaFile)) {
-    if (!(Test-Path $file)) {
-        throw "File not found: $file"
-    }
+if (!(Test-Path $P12File)) {
+    throw "Client certificate not found: $P12File"
 }
 
-# Read P12 password
+# Load client certificate
 $Password = Read-Host "Enter client P12 password" -AsSecureString
 
-# Convert SecureString for certificate import
-$BSTR = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Password)
+$ClientCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    (Resolve-Path $P12File).Path,
+    $Password,
+    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+)
 
-try {
-    $PlainPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($BSTR)
-
-    # Load client certificate + private key
-    $ClientCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-        (Resolve-Path $P12File).Path,
-        $PlainPassword,
-        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
-    )
-}
-finally {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($BSTR)
-    $PlainPassword = $null
-}
-
-# Display client certificate identity
 Write-Host "`nClient certificate:"
 Write-Host $ClientCert.Subject
 Write-Host "Has private key:" $ClientCert.HasPrivateKey
 Write-Host "Expires:" $ClientCert.NotAfter
 
 if (!$ClientCert.HasPrivateKey) {
-    throw "Client certificate does not contain a private key."
+    throw "Client certificate has no private key."
 }
 
-# Load CA certificates
-$CaCerts = @(
-    [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-        (Resolve-Path $CaFile).Path
-    )
-)
-
-# Configure HTTP handler
-$Handler = [System.Net.Http.HttpClientHandler]::new()
-$Handler.ClientCertificates.Add($ClientCert)
-
-# Validate server certificate against supplied CA
-$Handler.ServerCertificateCustomValidationCallback = {
-    param($request, $certificate, $chain, $errors)
-
-    $customChain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
-
-    try {
-        $customChain.ChainPolicy.TrustMode =
-            [System.Security.Cryptography.X509Certificates.X509ChainTrustMode]::CustomRootTrust
-
-        foreach ($ca in $CaCerts) {
-            $customChain.ChainPolicy.CustomTrustStore.Add($ca)
-        }
-
-        $serverCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate)
-
-        try {
-            $chainValid = $customChain.Build($serverCert)
-
-            $nameValid = (
-                $errors -band
-                [System.Net.Security.SslPolicyErrors]::RemoteCertificateNameMismatch
-            ) -eq 0
-
-            return ($chainValid -and $nameValid)
-        }
-        finally {
-            $serverCert.Dispose()
-        }
-    }
-    finally {
-        $customChain.Dispose()
-    }
-}
-
-$HttpClient = [System.Net.Http.HttpClient]::new($Handler)
-
-# Endpoints
+# Test endpoints
 $Endpoints = @(
     "/",
     "/subjects",
@@ -107,45 +43,45 @@ $Endpoints = @(
 )
 
 try {
-    Write-Host "`n========================================"
-    Write-Host "SCHEMA REGISTRY DIAGNOSTIC"
-    Write-Host "========================================"
-    Write-Host "Registry: $RegistryUrl"
-    Write-Host "Subject:  $Subject"
-
     foreach ($Endpoint in $Endpoints) {
 
         $Url = $RegistryUrl.TrimEnd("/") + $Endpoint
 
-        Write-Host "`n----------------------------------------"
+        Write-Host "`n========================================"
         Write-Host "GET $Endpoint"
-        Write-Host "----------------------------------------"
+        Write-Host "========================================"
 
         try {
-            $Response = $HttpClient.GetAsync($Url).GetAwaiter().GetResult()
+            $Response = Invoke-RestMethod `
+                -Uri $Url `
+                -Method Get `
+                -Certificate $ClientCert `
+                -ContentType "application/vnd.schemaregistry.v1+json" `
+                -ErrorAction Stop
 
-            $Body = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-
-            Write-Host "HTTP Status:" ([int]$Response.StatusCode)
-            Write-Host "Response:"
-            Write-Host $Body
+            Write-Host "HTTP: 200"
+            $Response | ConvertTo-Json -Depth 20
         }
         catch {
             Write-Host "REQUEST FAILED:"
-            Write-Host $_.Exception.GetBaseException().Message
+            Write-Host $_.Exception.Message
+
+            if ($_.Exception.Response) {
+                Write-Host "HTTP Status:" ([int]$_.Exception.Response.StatusCode)
+                try {
+                    $reader = [System.IO.StreamReader]::new(
+                        $_.Exception.Response.GetResponseStream()
+                    )
+                    Write-Host $reader.ReadToEnd()
+                    $reader.Dispose()
+                }
+                catch {}
+            }
         }
     }
 }
 finally {
-    $HttpClient.Dispose()
-    $Handler.Dispose()
     $ClientCert.Dispose()
-
-    foreach ($ca in $CaCerts) {
-        $ca.Dispose()
-    }
-
-    $Password.Dispose()
 }
 
 Write-Host "`nDiagnostic completed."
