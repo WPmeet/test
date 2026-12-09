@@ -1,36 +1,60 @@
 
-# ==========================================
+# =====================================================
 # Schema Registry mTLS Diagnostic
-# Native PowerShell Invoke-RestMethod
-# ==========================================
+# PowerShell Invoke-RestMethod
+# No explicit CA file
+# =====================================================
 
+# Configuration
 $RegistryUrl = "https://cto-eep-nonprod-hk-azr4101-schema0.hk.hsbc:8081"
 $P12File     = ".\ks.p12"
 $Subject     = "customer-value"
 
+# Force TLS 1.2
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+Write-Host "`n========================================"
+Write-Host "SCHEMA REGISTRY DIAGNOSTIC"
+Write-Host "========================================"
+
+Write-Host "PowerShell version:" $PSVersionTable.PSVersion
+Write-Host "Registry:" $RegistryUrl
+
+# Check client certificate file
 if (!(Test-Path $P12File)) {
     throw "Client certificate not found: $P12File"
 }
 
-# Load client certificate
+# Prompt for P12 password
 $Password = Read-Host "Enter client P12 password" -AsSecureString
 
-$ClientCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-    (Resolve-Path $P12File).Path,
-    $Password,
-    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
-)
-
-Write-Host "`nClient certificate:"
-Write-Host $ClientCert.Subject
-Write-Host "Has private key:" $ClientCert.HasPrivateKey
-Write-Host "Expires:" $ClientCert.NotAfter
-
-if (!$ClientCert.HasPrivateKey) {
-    throw "Client certificate has no private key."
+# Import client certificate and private key
+try {
+    $ClientCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        (Resolve-Path $P12File).Path,
+        $Password,
+        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+    )
+}
+catch {
+    throw "Could not load client P12: $($_.Exception.Message)"
+}
+finally {
+    $Password.Dispose()
 }
 
-# Test endpoints
+Write-Host "`nClient certificate:"
+Write-Host "Subject:" $ClientCert.Subject
+Write-Host "Issuer:" $ClientCert.Issuer
+Write-Host "Has private key:" $ClientCert.HasPrivateKey
+Write-Host "Valid until:" $ClientCert.NotAfter
+
+if (!$ClientCert.HasPrivateKey) {
+    $ClientCert.Dispose()
+    throw "Client certificate does not contain a private key."
+}
+
+# Schema Registry endpoints
 $Endpoints = @(
     "/",
     "/subjects",
@@ -59,23 +83,24 @@ try {
                 -ContentType "application/vnd.schemaregistry.v1+json" `
                 -ErrorAction Stop
 
-            Write-Host "HTTP: 200"
+            Write-Host "HTTP: 200" -ForegroundColor Green
+
             $Response | ConvertTo-Json -Depth 20
         }
         catch {
-            Write-Host "REQUEST FAILED:"
-            Write-Host $_.Exception.Message
+            Write-Host "REQUEST FAILED" -ForegroundColor Red
+
+            $Exception = $_.Exception
+
+            Write-Host "ERROR:" $Exception.Message
+
+            while ($Exception.InnerException) {
+                $Exception = $Exception.InnerException
+                Write-Host "INNER ERROR:" $Exception.Message -ForegroundColor Yellow
+            }
 
             if ($_.Exception.Response) {
-                Write-Host "HTTP Status:" ([int]$_.Exception.Response.StatusCode)
-                try {
-                    $reader = [System.IO.StreamReader]::new(
-                        $_.Exception.Response.GetResponseStream()
-                    )
-                    Write-Host $reader.ReadToEnd()
-                    $reader.Dispose()
-                }
-                catch {}
+                Write-Host "HTTP STATUS:" ([int]$_.Exception.Response.StatusCode)
             }
         }
     }
@@ -84,4 +109,6 @@ finally {
     $ClientCert.Dispose()
 }
 
-Write-Host "`nDiagnostic completed."
+Write-Host "`n========================================"
+Write-Host "DIAGNOSTIC COMPLETED"
+Write-Host "========================================"
