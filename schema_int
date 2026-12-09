@@ -5,3 +5,22 @@ $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
 )
 
 Invoke-RestMethod -Uri "https://130.175.214.31:443/subjects" -Certificate $cert
+
+
+try {
+    $response = Invoke-WebRequest `
+        -Uri "https://cto-eep-nonprod-hk-azs4101-schema0.hk.hsbc/subjects" `
+        -Certificate $cert
+
+    Write-Host "HTTP Status:" $response.StatusCode
+    Write-Host "Response:" $response.Content
+}
+catch {
+    Write-Host "Error:" $_.Exception.Message
+
+    if ($_.Exception.Response) {
+        Write-Host "HTTP Status:" $_.Exception.Response.StatusCode
+    }
+
+    Write-Host "Details:" $_.ErrorDetails.Message
+}
