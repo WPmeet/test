@@ -2,62 +2,91 @@
 param(
     [string]$RegistryUrl = "https://YOUR-SCHEMA-REGISTRY:8081",
     [string]$Subject = "customer-value",
-    [string]$SchemaFile = ".\schema.avsc",
+    [string]$SchemaFile = ".\schema.json",
     [string]$P12File = ".\client-auth.p12",
     [string]$CaFile = ".\ca-bundle.crt"
 )
 
 $ErrorActionPreference = "Stop"
 
-# Validate files
+# 1. Check required files
 foreach ($file in @($SchemaFile, $P12File, $CaFile)) {
     if (!(Test-Path $file)) {
         throw "File not found: $file"
     }
 }
 
-# Ask for P12 password securely
+# Resolve absolute paths
+$SchemaFile = (Resolve-Path $SchemaFile).Path
+$P12File = (Resolve-Path $P12File).Path
+$CaFile = (Resolve-Path $CaFile).Path
+
+# 2. Get P12 password
 $securePassword = Read-Host "Enter P12 password" -AsSecureString
-$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+$ptr = [IntPtr]::Zero
+$tempFile = Join-Path $env:TEMP "schema-register.json"
 
 try {
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR(
+        $securePassword
+    )
+
     $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
 
-    # Read Avro schema
-    $schema = Get-Content $SchemaFile -Raw
+    # 3. Read original JSON Schema without modifying it
+    $schema = Get-Content -LiteralPath $SchemaFile -Raw
 
-    # Build Schema Registry request
-    $body = @{
+    # Validate JSON syntax
+    $null = $schema | ConvertFrom-Json -ErrorAction Stop
+
+    # 4. Build Confluent Schema Registry payload
+    $payload = @{
         schema = $schema
-    } | ConvertTo-Json -Depth 20 -Compress
+        schemaType = "JSON"
+    }
 
-    # Write JSON body without BOM
-    $tempFile = Join-Path $env:TEMP "schema-register.json"
+    $body = $payload | ConvertTo-Json -Depth 10 -Compress
+
+    # 5. Save request body as UTF-8 without BOM
     [System.IO.File]::WriteAllText(
         $tempFile,
         $body,
         [System.Text.UTF8Encoding]::new($false)
     )
 
-    # Prepare curl request
+    # 6. Build REST API endpoint
+    $RegistryUrl = $RegistryUrl.TrimEnd("/")
+    $EncodedSubject = [Uri]::EscapeDataString($Subject)
+
+    $Endpoint = "$RegistryUrl/subjects/$EncodedSubject/versions"
+
+    Write-Host "`nRegistering JSON Schema..." -ForegroundColor Cyan
+    Write-Host "Endpoint: $Endpoint"
+    Write-Host "Subject: $Subject"
+
+    # 7. Execute curl using Windows Schannel and P12
     $curlArgs = @(
         "-v",
         "--cert-type", "P12",
-        "--cert", "${P12File}:$password",
+        "--cert", $P12File,
+        "--pass", $password,
         "--cacert", $CaFile,
         "-X", "POST",
-        "$RegistryUrl/subjects/$Subject/versions",
+        $Endpoint,
         "-H", "Content-Type: application/vnd.schemaregistry.v1+json",
         "--data-binary", "@$tempFile"
     )
 
-    Write-Host "`nRegistering schema..." -ForegroundColor Cyan
-
     & curl.exe @curlArgs
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "curl failed with exit code $LASTEXITCODE"
+    $curlExitCode = $LASTEXITCODE
+
+    if ($curlExitCode -ne 0) {
+        throw "curl failed with exit code $curlExitCode"
     }
+
+    Write-Host "`nRequest completed. Check the HTTP response above." `
+        -ForegroundColor Green
 }
 finally {
     if ($ptr -ne [IntPtr]::Zero) {
