@@ -1,0 +1,17 @@
+apiVersion: platform.confluent.io/v1beta1
+kind: ConfluentRolebinding
+metadata:
+  name: superuser-schema-access
+  namespace: <namespace>
+spec:
+  principal:
+    type: user
+    name: superuser
+  clustersScopeByIds:
+    schemaRegistryClusterId: <schema-registry-cluster-id>
+    kafkaClusterId: <kafka-cluster-id>
+  resourcePatterns:
+    - name: "*"
+      patternType: LITERAL
+      resourceType: Subject
+  role: DeveloperManage
